@@ -310,6 +310,11 @@ export function saveTariff(ratePerKwh, currencySymbol) {
   return entry;
 }
 
+function parsePositiveLimit(val, fallback) {
+  const n = Number(val);
+  return Number.isFinite(n) && n > 0 ? Math.max(0.01, n) : fallback;
+}
+
 export function updateHouseholdProfile(patch) {
   const current = readStore('household_profile');
   const next = {
@@ -317,10 +322,10 @@ export function updateHouseholdProfile(patch) {
     ...patch,
     household_name: String(patch.household_name ?? current.household_name).trim().slice(0, 60) || 'My Household',
     currency_symbol: String(patch.currency_symbol ?? current.currency_symbol).trim().slice(0, 8) || 'PKR',
-    daily_kwh_alert: Math.max(0.5, Number(patch.daily_kwh_alert ?? current.daily_kwh_alert) || 15),
-    monthly_kwh_alert: Math.max(1, Number(patch.monthly_kwh_alert ?? current.monthly_kwh_alert) || 300),
-    monthly_bill_alert: Math.max(1, Number(patch.monthly_bill_alert ?? current.monthly_bill_alert) || 12000),
-    long_run_hours_alert: Math.max(1, Number(patch.long_run_hours_alert ?? current.long_run_hours_alert) || 12),
+    daily_kwh_alert: parsePositiveLimit(patch.daily_kwh_alert, current.daily_kwh_alert || 15),
+    monthly_kwh_alert: parsePositiveLimit(patch.monthly_kwh_alert, current.monthly_kwh_alert || 300),
+    monthly_bill_alert: parsePositiveLimit(patch.monthly_bill_alert, current.monthly_bill_alert || 12000),
+    long_run_hours_alert: parsePositiveLimit(patch.long_run_hours_alert, current.long_run_hours_alert || 12),
     theme: patch.theme === 'light' ? 'light' : (patch.theme === 'dark' ? 'dark' : current.theme),
     updated_utc: new Date().toISOString()
   };

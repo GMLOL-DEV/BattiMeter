@@ -127,8 +127,10 @@ function switchView(viewName) {
   if (viewName === 'analytics') {
     renderAnalyticsView();
   } else if (viewName === 'settings') {
+    populateSettingsForm();
     renderSettingsView();
   } else if (viewName === 'ups') {
+    populateBatteryForm();
     renderUpsView();
   } else if (viewName === 'appliances') {
     renderAppliancesView();
@@ -159,7 +161,7 @@ function populateStaticSelects() {
   }
 }
 
-function renderGlobalHeaderAndBanners(upsStatus) {
+function renderGlobalHeaderAndBanners(upsStatus, todayCalc, monthCalc, running = [], nowDate = new Date()) {
   const isUps = upsStatus.mode === 'ups';
   const badge = document.getElementById('power-mode-badge');
   const modeText = document.getElementById('power-mode-text');
@@ -183,6 +185,7 @@ function renderGlobalHeaderAndBanners(upsStatus) {
 
   const banner = document.getElementById('global-alert-banner');
   if (banner) {
+    const profile = readStore('household_profile');
     const warnings = [];
     if (isUps && upsStatus.isDepleted) {
       warnings.push('UPS battery estimated depleted (0%). Switch off heavy loads.');
@@ -191,6 +194,27 @@ function renderGlobalHeaderAndBanners(upsStatus) {
     }
     if (upsStatus.isOverloaded) {
       warnings.push(`Inverter overload warning: ${upsStatus.currentLoadWatts} W exceeds ${upsStatus.maxInverterWatts} W limit.`);
+    }
+    if (todayCalc && todayCalc.totalKwh >= Number(profile.daily_kwh_alert || 15)) {
+      warnings.push(`Daily usage (${todayCalc.totalKwh.toFixed(2)} kWh) exceeded alert limit (${profile.daily_kwh_alert} kWh).`);
+    }
+    if (monthCalc) {
+      const mLimit = Number(profile.monthly_kwh_alert || 300);
+      if (monthCalc.totalKwh >= mLimit) {
+        warnings.push(`Monthly usage (${monthCalc.totalKwh.toFixed(2)} kWh) reached limit (${mLimit} kWh).`);
+      } else if (monthCalc.totalKwh >= mLimit * 0.85) {
+        warnings.push(`Approaching monthly limit (${Math.round((monthCalc.totalKwh / mLimit) * 100)}% of ${mLimit} kWh).`);
+      }
+      if (monthCalc.estimatedCost >= Number(profile.monthly_bill_alert || 12000)) {
+        warnings.push(`Estimated monthly bill (${formatCurrency(monthCalc.estimatedCost, monthCalc.currency)}) exceeded alert limit.`);
+      }
+    }
+    const longRunSec = Number(profile.long_run_hours_alert || 12) * 3600;
+    for (const item of running) {
+      const sec = getSessionElapsedSeconds(item.session, nowDate);
+      if (sec >= longRunSec) {
+        warnings.push(`${item.appliance.name} running for ${(sec / 3600).toFixed(1)}h.`);
+      }
     }
     if (warnings.length > 0) {
       banner.textContent = warnings.join(' • ');
@@ -310,7 +334,7 @@ function renderAppliancesView(nowDate = new Date()) {
     const elapsedSec = activeSession ? getSessionElapsedSeconds(activeSession, nowDate) : 0;
 
     return `
-      <article class="appliance-card ${isOn ? 'is-on' : ''} ${!app.is_active ? 'is-deactivated' : ''}">
+      <article class="appliance-card ${isOn ? 'is-on' : ''} ${!app.is_active ? 'is-deactivated' : ''}" data-app-card="${escapeHtml(app.id)}">
         <div class="appliance-card-top">
           <div class="appliance-title-wrap">
             <div class="appliance-icon" aria-hidden="true">${escapeHtml(app.icon || '🔌')}</div>
@@ -331,15 +355,15 @@ function renderAppliancesView(nowDate = new Date()) {
           </div>
           <div>
             <span class="muted">Today</span>
-            <strong>${stats.todayKwh.toFixed(3)} kWh</strong>
+            <strong data-today-kwh="${escapeHtml(app.id)}">${stats.todayKwh.toFixed(3)} kWh</strong>
           </div>
           <div>
             <span class="muted">Total</span>
-            <strong>${stats.totalKwh.toFixed(2)} kWh</strong>
+            <strong data-total-kwh="${escapeHtml(app.id)}">${stats.totalKwh.toFixed(2)} kWh</strong>
           </div>
         </div>
 
-        <div class="appliance-timer">
+        <div class="appliance-timer" data-timer="${escapeHtml(app.id)}">
           ${isOn ? `Running: ${formatDurationHMS(elapsedSec)}` : '<span class="muted">Idle</span>'}
         </div>
 
@@ -360,6 +384,24 @@ function renderAppliancesView(nowDate = new Date()) {
       </article>
     `;
   }).join('');
+}
+
+function updateAppliancesLiveTimers(nowDate = new Date()) {
+  const cards = document.querySelectorAll('[data-app-card]');
+  if (cards.length === 0) return;
+  cards.forEach((card) => {
+    const appId = card.dataset.appCard;
+    const activeSession = getActiveSessionForAppliance(appId);
+    if (!activeSession) return;
+    const stats = getApplianceConsumptionStats(appId, nowDate);
+    const elapsedSec = getSessionElapsedSeconds(activeSession, nowDate);
+    const todayEl = card.querySelector(`[data-today-kwh="${appId}"]`);
+    const totalEl = card.querySelector(`[data-total-kwh="${appId}"]`);
+    const timerEl = card.querySelector(`[data-timer="${appId}"]`);
+    if (todayEl) todayEl.textContent = `${stats.todayKwh.toFixed(3)} kWh`;
+    if (totalEl) totalEl.textContent = `${stats.totalKwh.toFixed(2)} kWh`;
+    if (timerEl) timerEl.textContent = `Running: ${formatDurationHMS(elapsedSec)}`;
+  });
 }
 
 function renderUpsView(nowDate = new Date()) {
@@ -518,7 +560,7 @@ function renderAnalyticsView(nowDate = new Date()) {
   }
 }
 
-function renderSettingsView() {
+function populateSettingsForm() {
   const profile = readStore('household_profile');
   const tariff = getActiveTariff();
 
@@ -529,7 +571,9 @@ function renderSettingsView() {
   document.getElementById('set-monthly-limit').value = profile.monthly_kwh_alert;
   document.getElementById('set-bill-limit').value = profile.monthly_bill_alert;
   document.getElementById('set-long-run-hours').value = profile.long_run_hours_alert;
+}
 
+function renderSettingsView() {
   // Notifications list
   const notifs = getNotifications();
   const listEl = document.getElementById('notifications-list');
@@ -558,7 +602,7 @@ function renderSettingsView() {
   `;
 }
 
-function refreshActiveUI() {
+function refreshActiveUI({ isTick = false } = {}) {
   const now = new Date();
   const upsStatus = getUpsLiveStatus(now);
   const todayCalc = calculateTodayConsumption(now);
@@ -573,10 +617,13 @@ function refreshActiveUI() {
     runningAppliances: running
   });
 
-  renderGlobalHeaderAndBanners(upsStatus);
+  renderGlobalHeaderAndBanners(upsStatus, todayCalc, monthCalc, running, now);
 
   if (state.activeView === 'overview') renderOverviewView(now);
-  else if (state.activeView === 'appliances') renderAppliancesView(now);
+  else if (state.activeView === 'appliances') {
+    if (isTick) updateAppliancesLiveTimers(now);
+    else renderAppliancesView(now);
+  }
   else if (state.activeView === 'ups') renderUpsView(now);
   else if (state.activeView === 'settings') renderSettingsView();
 }
@@ -842,6 +889,7 @@ function bindEvents() {
         long_run_hours_alert: document.getElementById('set-long-run-hours').value
       });
       saveTariff(tariffRate, currency);
+      populateSettingsForm();
       emitToast('Household settings and electricity tariff saved.', 'success');
       refreshActiveUI();
     } catch (err) {
@@ -879,6 +927,7 @@ function bindEvents() {
       const text = await file.text();
       importDatabase(JSON.parse(text));
       populateBatteryForm();
+      populateSettingsForm();
       runStorageMaintenance();
       emitToast('JSON backup restored successfully.', 'success');
       refreshActiveUI();
@@ -936,6 +985,7 @@ function bootstrap() {
   updateNetworkStatus();
   populateStaticSelects();
   populateBatteryForm();
+  populateSettingsForm();
   bindEvents();
   registerServiceWorker();
 
@@ -944,7 +994,7 @@ function bootstrap() {
   // Live UI refresh loop (purely recalculates display from UTC timestamps)
   state.liveTimerId = setInterval(() => {
     if (document.visibilityState === 'visible') {
-      refreshActiveUI();
+      refreshActiveUI({ isTick: true });
     }
   }, 1000);
 
